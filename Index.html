@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Arminha VR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+html,body{height:100%;margin:0;overflow:hidden;background:#000;color:#fff;font-family:system-ui,sans-serif}
+canvas{display:block}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:rgba(8,12,24,.82)}
+#menu h1{margin:0;font-size:28px}
+#menu p{margin:0;max-width:440px;font-size:15px;line-height:1.45;opacity:.9}
+#go{padding:14px 30px;font-size:18px;font-weight:600;border:0;border-radius:999px;background:#ffb703;color:#000}
+#go:disabled{opacity:.5}
+#st{font-size:13px;opacity:.8;max-width:420px}
+#vid{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<video id="vid" playsinline muted></video>
+<div id="menu">
+  <h1>Arminha VR</h1>
+  <p>Coloque o celular no visor com a câmera traseira livre. Faça uma arminha com a mão: indicador esticado e os outros dedos fechados. Dê um tranco para cima para atirar. A munição é infinita. Dois toques rápidos saem do modo VR.</p>
+  <button id="go" disabled>Carregando rastreamento…</button>
+  <div id="st"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+const $ = id => document.getElementById(id);
+const mirror = location.search.includes('frontal'); // ?frontal usa a câmera da frente
+const rad = THREE.MathUtils.degToRad;
+
+// ---------- Cena ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x10162a);
+scene.fog = new THREE.Fog(0x10162a, 10, 45);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+camera.position.set(0, 1.6, 0);
+scene.add(camera);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xbbccff, 0x223322, 0.9));
+const sol = new THREE.DirectionalLight(0xffffff, 0.8);
+sol.position.set(3, 6, 2);
+scene.add(sol);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({ color: 0x24332a }));
+chao.rotation.x = -Math.PI / 2;
+scene.add(chao);
+const grade = new THREE.GridHelper(80, 40, 0x4f7a5a, 0x34493a);
+grade.position.y = 0.01;
+scene.add(grade);
+
+// ---------- NPC ----------
+const HP = 10;
+let hp = HP, acertos = 0, caido = false, tCaido = 0, brilho = 0;
+const npc = new THREE.Group();
+npc.position.set(0, 0, -6);
+scene.add(npc);
+const matNpc = new THREE.MeshStandardMaterial({ color: 0xd98a45 });
+const parte = (g, x, y, z) => { const m = new THREE.Mesh(g, matNpc); m.position.set(x, y, z); npc.add(m); };
+parte(new THREE.BoxGeometry(0.5, 0.7, 0.28), 0, 1.05, 0);
+parte(new THREE.SphereGeometry(0.2, 16, 12), 0, 1.6, 0);
+parte(new THREE.BoxGeometry(0.14, 0.7, 0.14), -0.32, 1.05, 0);
+parte(new THREE.BoxGeometry(0.14, 0.7, 0.14), 0.32, 1.05, 0);
+parte(new THREE.BoxGeometry(0.18, 0.7, 0.18), -0.13, 0.35, 0);
+parte(new THREE.BoxGeometry(0.18, 0.7, 0.18), 0.13, 0.35, 0);
+const barraFundo = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.1), new THREE.MeshBasicMaterial({ color: 0x440000 }));
+const barra = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.1), new THREE.MeshBasicMaterial({ color: 0x33ff55 }));
+barra.position.z = 0.002;
+const barraGrupo = new THREE.Group();
+barraGrupo.add(barraFundo, barra);
+barraGrupo.position.set(0, 2.05, -6);
+scene.add(barraGrupo);
+
+function acerto(cabeca) {
+  if (caido) return;
+  hp -= cabeca ? 2 : 1;
+  acertos++;
+  brilho = 0.15;
+  if (navigator.vibrate) navigator.vibrate(25);
+  if (hp <= 0) { caido = true; tCaido = 0; }
+  desenharHud();
+}
+
+// ---------- Arma (filha da câmera, aparece na posição da mão) ----------
+const arma = new THREE.Group();
+const metal = new THREE.MeshStandardMaterial({ color: 0x2a2a2e, metalness: 0.5, roughness: 0.4 });
+const peca = (w, h, d, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), metal); m.position.set(x, y, z); arma.add(m); };
+peca(0.04, 0.05, 0.2, 0, 0, -0.1);
+peca(0.022, 0.022, 0.07, 0, 0.004, -0.235);
+peca(0.035, 0.09, 0.045, 0, -0.065, -0.03);
+const lume = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffee66 }));
+lume.position.z = -0.28;
+lume.visible = false;
+arma.add(lume);
+arma.position.set(0.15, -0.12, -0.6);
+arma.visible = false;
+camera.add(arma);
+
+// ---------- Painel de informações (visível nos dois olhos) ----------
+const cv = document.createElement('canvas');
+cv.width = 512; cv.height = 128;
+const cx = cv.getContext('2d');
+const tex = new THREE.CanvasTexture(cv);
+const painel = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.225), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false }));
+painel.position.set(0, 0.42, -1.2);
+painel.renderOrder = 10;
+camera.add(painel);
+let msg = '';
+function desenharHud() {
+  cx.clearRect(0, 0, 512, 128);
+  cx.fillStyle = 'rgba(0,0,0,0.55)';
+  cx.fillRect(0, 0, 512, 128);
+  cx.fillStyle = '#fff';
+  cx.textAlign = 'center';
+  cx.font = 'bold 38px sans-serif';
+  cx.fillText('Acertos: ' + acertos + '   Vida do NPC: ' + Math.max(hp, 0), 256, 52);
+  cx.font = '28px sans-serif';
+  cx.fillStyle = '#ffd166';
+  cx.fillText(msg, 256, 100);
+  tex.needsUpdate = true;
+}
+function definirMsg(m) { if (m !== msg) { msg = m; desenharHud(); } }
+desenharHud();
+
+// ---------- Tiros ----------
+const balas = [];
+const balaGeo = new THREE.SphereGeometry(0.03, 8, 6);
+const balaMat = new THREE.MeshBasicMaterial({ color: 0xffdd44 });
+let ac = null, tLume = 0;
+function som() {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+  o.type = 'square';
+  o.frequency.setValueAtTime(700, t);
+  o.frequency.exponentialRampToValueAtTime(120, t + 0.12);
+  g.gain.setValueAtTime(0.15, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+  o.connect(g).connect(ac.destination);
+  o.start(); o.stop(t + 0.15);
+}
+function atirar() {
+  arma.updateWorldMatrix(true, false);
+  const ponta = new THREE.Vector3(0, 0, -0.28);
+  arma.localToWorld(ponta);
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(arma.getWorldQuaternion(new THREE.Quaternion()));
+  const mesh = new THREE.Mesh(balaGeo, balaMat);
+  mesh.position.copy(ponta);
+  scene.add(mesh);
+  balas.push({ mesh, dir, d: 0 });
+  lume.visible = true;
+  tLume = 0.06;
+  som();
+}
+
+// ---------- Rastreamento de mãos ----------
+const alvoPos = new THREE.Vector3();
+const alvoQ = new THREE.Quaternion();
+let gestoAtivo = false, tMao = 0, gestoDesde = 0, ultimoTiro = 0, prev = null;
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const hands = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f });
+hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+hands.onResults(r => {
+  const l = r.multiHandLandmarks && r.multiHandLandmarks[0];
+  const agora = performance.now();
+  if (!l) { gestoAtivo = false; return; }
+  tMao = agora;
+  const w = l[0];
+  const tam = Math.hypot(l[0].x - l[9].x, l[0].y - l[9].y) || 0.1;
+  const estendido = (t, p) => dist(l[t], w) > dist(l[p], w) * 1.1;
+  gestoAtivo = estendido(8, 6) && !estendido(12, 10) && !estendido(16, 14) && !estendido(20, 18);
+  if (!gestoAtivo) { gestoDesde = 0; prev = null; return; }
+  // posição da arma: segue a base do indicador
+  const px = mirror ? 1 - l[5].x : l[5].x;
+  const d = THREE.MathUtils.clamp(0.12 / tam, 0.4, 1.6);
+  const meiaAltura = Math.tan(rad(35)) * d;
+  const meiaLargura = meiaAltura * camera.aspect * (vr ? 0.5 : 1);
+  alvoPos.set((px - 0.5) * 2 * meiaLargura, (0.5 - l[5].y) * 2 * meiaAltura, -d);
+  // direção: do indicador (base até ponta), com leve viés para frente
+  const dx = (mirror ? -1 : 1) * (l[8].x - l[5].x);
+  const dy = -(l[8].y - l[5].y);
+  const dz = -(l[8].z - l[5].z) - 0.6 * tam;
+  alvoQ.setFromUnitVectors(new THREE.Vector3(0, 0, -1), new THREE.Vector3(dx, dy, dz).normalize());
+  // disparo: tranco rápido para cima (medido em tamanhos de mão por segundo)
+  if (!gestoDesde) gestoDesde = agora;
+  if (prev) {
+    const dt = (agora - prev.t) / 1000;
+    if (dt > 0.02 && dt < 0.25) {
+      const vy = ((prev.y - l[8].y) / tam) / dt;
+      if (vy > 2.5 && agora - gestoDesde > 150 && agora - ultimoTiro > 250 && vr) {
+        ultimoTiro = agora;
+        atirar();
+      }
+    }
+  }
+  prev = { y: l[8].y, t: agora };
+});
+
+// ---------- Giroscópio ----------
+let giro = null, centralizar = true;
+const fix = new THREE.Quaternion();
+const euler = new THREE.Euler();
+const q0 = new THREE.Quaternion();
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const zee = new THREE.Vector3(0, 0, 1);
+addEventListener('deviceorientation', e => { if (e.alpha !== null) giro = e; });
+function aplicarGiro() {
+  const orient = rad((screen.orientation && screen.orientation.angle) || window.orientation || 0);
+  euler.set(rad(giro.beta), rad(giro.alpha), -rad(giro.gamma), 'YXZ');
+  camera.quaternion.setFromEuler(euler);
+  camera.quaternion.multiply(q1);
+  camera.quaternion.multiply(q0.setFromAxisAngle(zee, -orient));
+  if (centralizar) { // o NPC fica na frente de onde você olha ao entrar
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    fix.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.atan2(-f.x, -f.z));
+    centralizar = false;
+  }
+  camera.quaternion.premultiply(fix);
+}
+
+// ---------- Entrar / sair ----------
+let vr = false, rodando = false;
+const vid = $('vid'), go = $('go'), st = $('st');
+async function deteccao() {
+  if (!rodando) return;
+  if (vid.readyState >= 2) { try { await hands.send({ image: vid }); } catch (e) {} }
+  requestAnimationFrame(deteccao);
+}
+hands.initialize()
+  .then(() => { go.disabled = false; go.textContent = 'Entrar no modo VR'; })
+  .catch(() => { st.textContent = 'Não foi possível carregar o rastreamento de mãos. Verifique a internet e recarregue.'; });
+
+go.addEventListener('click', async () => {
+  try {
+    if (!vid.srcObject) {
+      vid.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: mirror ? 'user' : 'environment', width: 640, height: 480 }, audio: false });
+    }
+    await vid.play();
+  } catch (e) { st.textContent = 'Sem acesso à câmera: ' + e.message; return; }
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  }
+  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+  try { await document.documentElement.requestFullscreen(); } catch (e) {}
+  try { await screen.orientation.lock('landscape'); } catch (e) {}
+  vr = true; centralizar = true; rodando = true;
+  $('menu').style.display = 'none';
+  deteccao();
+});
+addEventListener('dblclick', () => {
+  if (!vr) return;
+  vr = false; rodando = false;
+  $('menu').style.display = 'flex';
+  try { document.exitFullscreen(); } catch (e) {}
+});
+addEventListener('click', () => { if (vr) atirar(); }); // toque = tiro de teste
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Loop ----------
+const stereo = new THREE.StereoCamera();
+stereo.eyeSep = 0.064;
+stereo.aspect = 0.5;
+let t0 = performance.now(), relogio = 0;
+function animar() {
+  requestAnimationFrame(animar);
+  const agora = performance.now();
+  const dt = Math.min((agora - t0) / 1000, 0.05);
+  t0 = agora; relogio += dt;
+  if (giro) aplicarGiro();
+
+  // arma
+  const mostrar = vr && gestoAtivo && agora - tMao < 300;
+  arma.visible = mostrar;
+  if (mostrar) { arma.position.lerp(alvoPos, 0.5); arma.quaternion.slerp(alvoQ, 0.4); }
+  if (tLume > 0) { tLume -= dt; if (tLume <= 0) lume.visible = false; }
+  definirMsg(agora - tMao > 300 ? 'Mostre a mão para a câmera' : gestoAtivo ? 'Dê um tranco para cima!' : 'Faça uma arminha com a mão');
+
+  // balas
+  for (let i = balas.length - 1; i >= 0; i--) {
+    const b = balas[i], passo = 40 * dt, n = Math.ceil(passo / 0.3);
+    let fim = false;
+    for (let k = 0; k < n && !fim; k++) {
+      b.mesh.position.addScaledVector(b.dir, passo / n);
+      const p = b.mesh.position;
+      if (!caido && Math.abs(p.x - npc.position.x) < 0.4 && Math.abs(p.z - npc.position.z) < 0.35 && p.y > 0 && p.y < 1.85) { acerto(p.y > 1.4); fim = true; }
+    }
+    b.d += passo;
+    if (fim || b.d > 40 || b.mesh.position.y < 0) { scene.remove(b.mesh); balas.splice(i, 1); }
+  }
+
+  // NPC
+  if (!caido) npc.position.x = Math.sin(relogio * 0.6) * 0.8;
+  else {
+    tCaido += dt;
+    npc.rotation.x = -Math.min(tCaido * 3, Math.PI / 2);
+    if (tCaido > 2.5) { hp = HP; caido = false; npc.rotation.x = 0; desenharHud(); }
+  }
+  brilho = Math.max(0, brilho - dt);
+  matNpc.emissive.setHex(brilho > 0 ? 0xff2200 : 0x000000);
+  barraGrupo.position.x = npc.position.x;
+  barraGrupo.lookAt(camera.position.x, barraGrupo.position.y, camera.position.z);
+  const f = Math.max(hp, 0) / HP;
+  barra.scale.x = Math.max(f, 0.001);
+  barra.position.x = -(1 - f) / 2;
+  barraGrupo.visible = !caido;
+
+  // desenho
+  if (!vr) {
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, innerWidth, innerHeight);
+    renderer.render(scene, camera);
+  } else {
+    camera.updateMatrixWorld();
+    stereo.update(camera);
+    const w = innerWidth / 2, h = innerHeight;
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, w, h);
+    renderer.setViewport(0, 0, w, h);
+    renderer.render(scene, stereo.cameraL);
+    renderer.setScissor(w, 0, w, h);
+    renderer.setViewport(w, 0, w, h);
+    renderer.render(scene, stereo.cameraR);
+  }
+}
+animar();
+</script>
+</body>
+</html>
